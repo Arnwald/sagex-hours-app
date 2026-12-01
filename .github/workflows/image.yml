@@ -1,5 +1,13 @@
-# Publishes the image on GHCR at every push to main; the server then only
-# pulls ghcr.io/arnwald/sagex-hours-app:latest.
+# Publishes the image on GHCR at every push to main (and v* tags); the server
+# then only pulls ghcr.io/arnwald/sagex-hours-app:latest.
+#
+# Built on the self-hosted runner, a Raspberry Pi (Linux, ARM64): the
+# Dockerfile cross-compiles the x86_64 image there without emulation. The
+# Docker engine's own builder keeps its cache on the runner (layers and the
+# cargo cache mounts), so after the first build only this crate recompiles.
+# The runner needs Docker with its buildx plugin, and its user in the docker group.
+#
+# By hand: Actions › image › Run workflow; untick "push" to only try a build.
 
 name: image
 
@@ -8,20 +16,32 @@ on:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      push:
+        description: Publish the image (untick to only try the build)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
   packages: write
 
+# A newer push makes the build in progress pointless.
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64]
+    timeout-minutes: 90
+    env:
+      PUSH: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: docker/setup-buildx-action@v3
-
       - uses: docker/login-action@v3
+        if: env.PUSH == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -37,13 +57,17 @@ jobs:
             type=ref,event=tag
             type=sha,format=short
 
+      # No setup-buildx: the engine's default builder, whose cache persists.
       - uses: docker/build-push-action@v6
         with:
           context: .
-          # The servers are x86_64; no ARM cross-build, slow and unneeded.
+          # The server is x86_64. Add linux/arm64 to also run it on ARM.
           platforms: linux/amd64
-          push: true
+          push: ${{ env.PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+
+      # Each build leaves the previous image untagged on the runner.
+      - name: Remove untagged images
+        if: always()
+        run: docker image prune --force

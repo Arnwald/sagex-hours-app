@@ -212,8 +212,10 @@ opens. A restore first copies the current state into `backups/`.
 
 ## Deployment (Linux server with Docker)
 
-A push to `main` runs [`image.yml`](.github/workflows/image.yml), which publishes
-`ghcr.io/arnwald/sagex-hours-app:latest`.
+A push to `main` runs [`image.yml`](.github/workflows/image.yml) on the
+self-hosted runner (a Raspberry Pi, ARM64), which cross-compiles the x86_64
+image and publishes `ghcr.io/arnwald/sagex-hours-app:latest`. By hand:
+*Actions › image › Run workflow* (untick *push* to only try a build).
 
 1. **Image** — the repository is private, so is the image: on the server,
    `docker login ghcr.io -u <account> -p <token with read:packages>` (or make

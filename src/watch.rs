@@ -8,7 +8,8 @@
 use crate::app::AppState;
 use crate::store::Change;
 use anyhow::Result;
-use notify::RecursiveMode;
+use notify::event::ModifyKind;
+use notify::{EventKind, RecursiveMode};
 use notify_debouncer_full::new_debouncer;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -53,10 +54,19 @@ fn same_file(a: &Path, b: &Path) -> bool {
   a == b || a.file_name() == b.file_name() && a.parent().and_then(|p| p.canonicalize().ok()) == b.parent().and_then(|p| p.canonicalize().ok())
 }
 
-/// Keeps only the files of the bases (neither temporary files nor backups).
+/// Whether an event may have changed a file's content. Linux reports every
+/// opening of a file (`Access`), and the server reads its files on every
+/// request: taking those for changes reloads every page in a loop (each
+/// reload reads the files again), and a field being typed in loses its focus.
+fn may_change_content(kind: &EventKind) -> bool {
+  !matches!(kind, EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_)) | EventKind::Other)
+}
+
+/// Keeps only the changed files of the bases (neither temporary files nor backups).
 fn relevant_paths(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<PathBuf> {
   let mut out: Vec<PathBuf> = events
     .iter()
+    .filter(|event| may_change_content(&event.kind))
     .flat_map(|event| event.paths.iter())
     .filter(|path| {
       let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -67,4 +77,25 @@ fn relevant_paths(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<PathB
   out.sort();
   out.dedup();
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, RemoveKind, RenameMode};
+
+  #[test]
+  fn reading_a_file_is_not_a_change() {
+    // What Linux reports when the server reads a base's files.
+    assert!(!may_change_content(&EventKind::Access(AccessKind::Open(AccessMode::Any))));
+    assert!(!may_change_content(&EventKind::Access(AccessKind::Close(AccessMode::Read))));
+    assert!(!may_change_content(&EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any))));
+
+    // Writes: in place, or a temporary file renamed over the old one.
+    assert!(may_change_content(&EventKind::Modify(ModifyKind::Data(DataChange::Any))));
+    assert!(may_change_content(&EventKind::Modify(ModifyKind::Name(RenameMode::To))));
+    assert!(may_change_content(&EventKind::Modify(ModifyKind::Any)));
+    assert!(may_change_content(&EventKind::Create(CreateKind::File)));
+    assert!(may_change_content(&EventKind::Remove(RemoveKind::File)));
+  }
 }

@@ -526,7 +526,25 @@ document.querySelectorAll('[data-tab]').forEach((button) => {
 applyStatic(document);
 mountLangSwitch(document.getElementById('lang-switch'));
 onLangChange(() => { if (settings) render(); });
+/**
+ * A change from elsewhere (the other window, Claude, a file edited by hand)
+ * waits while a field of the panel is being typed in: rebuilding the panel
+ * would take the field, and what is being typed, away.
+ */
+let reloadPending = false;
+const typing = () => panel().contains(document.activeElement)
+  && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+
+function reloadWhenFree() {
+  if (typing()) { reloadPending = true; return; }
+  reloadPending = false;
+  load();
+}
+
+// After the focus has moved: reload unless it went to another field.
+panel().addEventListener('focusout', () => setTimeout(() => { if (reloadPending) reloadWhenFree(); }, 0));
+
 adoptInvitation().finally(() => {
-  listen(() => load());
+  listen(reloadWhenFree);
   load();
 });
